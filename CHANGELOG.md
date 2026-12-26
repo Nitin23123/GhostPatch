@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0: verify any change, and checks that are harder to fool
 
 ### New
 - **✅ `ghostpatch verify`** checks a change independently, whoever or whatever wrote it, without an AI model

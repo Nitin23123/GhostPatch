@@ -69,6 +69,22 @@ An AI saying "fixed, and the tests pass" is a claim. GhostPatch checks it itself
 - **The proof ships with the pull request**: the red and green test results, the confidence
   score and the tournament table are in its description.
 
+## Verify any change, whoever wrote it
+
+`ghostpatch verify` runs the same kind of checks on your current branch, whether a person or another AI
+wrote it. It needs no AI model and no API key:
+
+```text
+✅ Verified
+2 changed file(s), compared with main (a300fc6).
+ • ✅ Regressions: Nothing broke (2 passed, 0 failed → 3 passed, 0 failed).
+ • ✅ Proof: The new tests fail without the change and pass with it.
+ • ✅ Blast radius: 1 function(s) changed, 3 more could be affected. Tests reach all of them.
+```
+
+It also notices tests that were deleted or edited to make a change pass. What it can't check is reported as
+"couldn't verify", never as a pass. It tests in your working folder, so don't edit files while it runs.
+
 ## It hunts bugs while you sleep
 
 - **Haunt mode** (`ghostpatch haunt`) finds bugs nobody has reported. It ranks every function
@@ -346,6 +362,7 @@ GhostPatch Action itself
 - [x] Label an issue, get a pull request (GitHub Action)
 - [x] Go, Rust and Java
 - [x] Security review and hardening; tested on large real-world repositories
+- [x] Verify any change, without an AI model
 - [ ] Isolated git worktree for every run
 - [ ] Public benchmark results on SWE-bench
 
