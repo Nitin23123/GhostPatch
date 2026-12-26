@@ -306,7 +306,7 @@ function renderProof(proof) {
 
 function renderRegression(check) {
   const ok = check.status === "clean";
-  const edited = ok ? (check.rewritten || []).length : 0; // runs saved before 0.9.1 have no `rewritten`
+  const edited = ok ? (check.rewritten || []).length : 0; // runs saved before 0.10.0 have no `rewritten`
   const section = el("div", { class: "section proof" },
     el("div", { class: "section-head" }, el("span", { class: "caps", html: `${icon("shield", "xs")} Regression guard` }),
       el("span", { class: `chip ${edited ? "amber" : ok ? "mint" : "red"}`, text: edited ? `${edited} test${edited === 1 ? "" : "s"} edited` : ok ? "nothing broke" : `${check.broken.length} broken` })),
