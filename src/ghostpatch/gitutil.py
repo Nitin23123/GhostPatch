@@ -17,6 +17,18 @@ def git(repo: Path, *args: str, check: bool = True, timeout: float | None = None
     return proc.stdout.strip()
 
 
+def ignored_files(repo: Path, paths: list[str]) -> set[str]:
+    """Which of these paths (relative to `repo`) git ignores. Empty outside a git repository."""
+    if not paths or not shutil.which("git"):
+        return set()
+    try:
+        proc = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=repo, capture_output=True,
+                              input="\0".join(paths).encode("utf-8"), timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p}
+
+
 def push(repo: Path, *args: str) -> str:
     """`git push`. In GitHub Actions, credentials come from the GitHub CLI and GhostPatch's own token,
     not from a token stored in .git/config, which the commands the ghost runs could read."""

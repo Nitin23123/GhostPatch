@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **✅ `ghostpatch verify`** checks a change independently, whoever or whatever wrote it, without an AI model
+  or API key. It compares your branch (uncommitted changes included) with the main branch: does anything
+  that passed before fail now, were existing tests deleted or edited to pass, do the new tests fail
+  without the change, and what else could it affect? What can't be checked is "couldn't verify" (exit
+  code 2), never a pass.
+
+### Fixed
+- The regression guard notices when a fix deletes or edits existing tests: their original versions run
+  against the fix too. A deleted test the fix would fail goes back to the ghost like any regression; an
+  edited one lowers the confidence, is named in the pull request and makes a night shift pull request a draft.
+- Files changed by a shell command are recorded like any other edit, so undo, diffs, pull requests and the
+  tournament include them, and a step that may only write tests can't change code through a command.
+- A test file that can't be imported no longer keeps the regression guard from running all the others.
+- `pytest | tail`, `pytest; echo done` and `pytest || true` no longer count as a passing test run.
+- A model that answers `fixed: "false"` (as text) is no longer taken to have fixed the bug.
+- A command that times out is stopped together with everything it started. On Windows GhostPatch used to
+  wait until it ended by itself.
+- The night shift skips an issue it can't read from GitHub and carries on, and it always saves its report,
+  also when something unexpected stops it.
+- When rate limited, GhostPatch waits as long as the provider asks instead of a fixed time. If that is over
+  two minutes it switches to the next provider; with no other provider it waits up to five minutes.
+
+### Security
+- Notes the ghost saves while working on a GitHub issue, which anyone can write, wait for your approval
+  (`ghostpatch memory --approve`, or the dashboard's Setup view) before any run reads them.
+
 ## 0.9.0: Go, Rust and Java; secure and fast on big projects
 
 ### Security

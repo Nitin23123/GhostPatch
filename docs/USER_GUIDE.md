@@ -288,7 +288,8 @@ score and proof, **Share** it as a single web page anyone can open, or **Undo** 
 - **Health check:** the same checks as `ghostpatch doctor`.
 - **GitHub automation:** add ready-made GitHub workflows with one click (see [section 11](#11-github-issues-pull-requests-and-automation)).
 - **Repo memory:** notes the ghost reads before every run. Add your own (e.g. *"Run the tests
-  with `pytest -q tests/`"*), see what it learned by itself, or forget everything.
+  with `pytest -q tests/`"*), see what it learned by itself, or forget everything. Notes it
+  saves while working on a GitHub issue are only used once you approve them here.
 
 ## 9. Every command
 
@@ -311,6 +312,8 @@ Run these inside your project's folder (or add `--repo path/to/project`).
 | `ghostpatch haunt --list` | Just show the risk ranking (uses no AI, costs nothing) |
 | `ghostpatch haunt --only apply_discount --fix` | Haunt one function and fix what it finds |
 | `ghostpatch ask "question"` | Ask about the code; get an answer and the call flow |
+| `ghostpatch verify` | Check your branch against the main branch, without an AI model. Exit code 0: fine, 1: problems, 2: couldn't verify (`--base BRANCH`, `--strict`, `--json`) |
+| `ghostpatch verify --restore` | Get your changes back if a verify was killed halfway |
 | `ghostpatch review` | Blast-radius review of your uncommitted changes |
 | `ghostpatch review 42 --post` | Review pull request #42 and post the review on GitHub |
 | `ghostpatch gaps` | List functions no test reaches (`--write-tests 5` writes tests for 5) |
@@ -320,7 +323,7 @@ Run these inside your project's folder (or add `--repo path/to/project`).
 | `ghostpatch undo` | Undo the latest run (`ghostpatch undo RUN_ID` for another) |
 | `ghostpatch pr` | Open a pull request for the latest run |
 | `ghostpatch share` | Save a run as a web page anyone can open |
-| `ghostpatch memory` | Show what the ghost remembers (`--add "note"`, `--clear`) |
+| `ghostpatch memory` | Show what the ghost remembers (`--add "note"`, `--clear`); accept or drop notes from GitHub issues with `--approve` / `--reject` |
 | `ghostpatch nightshift --approve safe` | Fix every open issue labelled `ghostpatch`, then write a morning report |
 | `ghostpatch workflow` | List the GitHub workflows; `ghostpatch workflow nightshift --write` adds one |
 | `ghostpatch ci-fix` | For CI: run the tests and, if they fail, fix them |

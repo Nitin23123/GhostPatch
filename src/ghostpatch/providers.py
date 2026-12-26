@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import email.utils
+import math
 import os
 import re
+import time
 from dataclasses import dataclass, replace
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,30 @@ _OUT_OF_QUOTA = ("insufficient_quota", "credit_balance", "PerDay", "per day", "p
 def is_out_of_quota(text: str) -> bool:
     """True for a rate limit that waiting a minute won't fix: no credits, or a daily quota used up."""
     return any(marker in text for marker in _OUT_OF_QUOTA)
+
+
+def retry_after(error: Any) -> float | None:
+    """How many seconds the provider asks us to wait before trying again, or None if it doesn't say."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    for name, divisor in (("retry-after-ms", 1000), ("retry-after", 1)):
+        value = headers.get(name)
+        if value is None:
+            continue
+        try:
+            seconds = float(value) / divisor
+        except ValueError:
+            try:
+                seconds = email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+            except (TypeError, ValueError, OverflowError):
+                continue
+        if math.isfinite(seconds):
+            return max(0.0, seconds)
+    # Groq and OpenAI also say it in words: "try again in 7m30.5s", "in 850ms". (Gemini's is unreliable.)
+    found = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]*\d)(ms|s))?", str(error))
+    if not found or not any(found.groups()):
+        return None
+    hours, minutes, amount, unit = found.groups()
+    return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(amount or 0) / (1000 if unit == "ms" else 1)
 
 
 def summarize_rate_limit(text: str) -> str:

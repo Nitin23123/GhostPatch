@@ -12,11 +12,14 @@ import copy
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from ghostpatch.providers import ModelConfig, describe_api_error, is_out_of_quota
+from ghostpatch.providers import ModelConfig, describe_api_error, is_out_of_quota, retry_after
 
 # Gemini 3 insists that function calls in the history carry a "thought signature". Calls made
 # by another provider have none; Google documents this placeholder for exactly that case.
 GEMINI_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator"
+
+SWITCH_AFTER_SECONDS = 120  # asked to wait longer than this: use the next provider, if there is one
+MAX_WAIT_SECONDS = 300      # with no other provider, the longest wait that is still worth it
 
 
 def is_exhausted(error: Exception) -> bool:
@@ -26,8 +29,15 @@ def is_exhausted(error: Exception) -> bool:
     if isinstance(error, (openai.AuthenticationError, openai.APIConnectionError, openai.NotFoundError)):
         return True
     if isinstance(error, openai.RateLimitError):
-        return is_out_of_quota(str(error))
+        return is_out_of_quota(str(error)) or (retry_after(error) or 0) > MAX_WAIT_SECONDS
     return False
+
+
+def _should_switch(error: Exception) -> bool:
+    import openai
+
+    return is_exhausted(error) or (isinstance(error, openai.RateLimitError)
+                                   and (retry_after(error) or 0) > SWITCH_AFTER_SECONDS)
 
 
 class FallbackClient:
@@ -66,7 +76,7 @@ class FallbackClient:
             try:
                 return self._client().chat.completions.create(**request)
             except Exception as error:
-                if not is_exhausted(error) or self.index + 1 >= len(self.configs):
+                if not _should_switch(error) or self.index + 1 >= len(self.configs):
                     raise
                 self.index += 1
                 self.used.append(self.label(self.current))

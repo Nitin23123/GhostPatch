@@ -306,9 +306,10 @@ function renderProof(proof) {
 
 function renderRegression(check) {
   const ok = check.status === "clean";
+  const edited = ok ? (check.rewritten || []).length : 0; // runs saved before 0.9.1 have no `rewritten`
   const section = el("div", { class: "section proof" },
     el("div", { class: "section-head" }, el("span", { class: "caps", html: `${icon("shield", "xs")} Regression guard` }),
-      el("span", { class: `chip ${ok ? "mint" : "red"}`, text: ok ? "nothing broke" : `${check.broken.length} broken` })),
+      el("span", { class: `chip ${edited ? "amber" : ok ? "mint" : "red"}`, text: edited ? `${edited} test${edited === 1 ? "" : "s"} edited` : ok ? "nothing broke" : `${check.broken.length} broken` })),
     el("div", { class: "hint", style: "margin-bottom:6px", text: check.summary }),
     el("div", { class: "proof-line" }, el("span", { class: "dot muted" }), el("span", { class: "muted", text: "before the fix" }),
       el("b", { text: check.before || "—", title: check.before })),
@@ -775,7 +776,7 @@ async function loadRuns() {
           run.pr_url ? el("span", { class: "chip mint", text: "PR" }) : null,
           run.proof && run.proof.status === "proven" ? el("span", { class: "chip mint", text: "proven" }) : null,
           run.regression ? el("span", { class: `chip ${run.regression.status === "clean" ? "grey" : "red"}`,
-            text: run.regression.status === "clean" ? "no regressions" : `${run.regression.broken.length} broken` }) : null,
+            text: run.regression.status === "clean" ? ((run.regression.rewritten || []).length ? "tests edited" : "no regressions") : `${run.regression.broken.length} broken` }) : null,
           run.tournament ? el("span", { class: "chip grey", text: `tournament ×${run.tournament.candidates.length}` }) : null,
           run.kind === "haunt" ? el("span", { class: "chip amber", text: "haunt" }) : null,
           run.poltergeist && run.poltergeist.length ? el("span", { class: "chip grey", text: "poltergeist" }) : null)),
@@ -1157,7 +1158,7 @@ async function loadWorkflows() {
 }
 
 async function loadMemory() {
-  let mem = { team: "", learned: [] };
+  let mem = { team: "", learned: [], pending: [] };
   try { mem = await getJSON("/api/memory"); } catch (e) { toast(e.message, true); }
   const input = el("input", { class: "field", placeholder: "e.g. Run the tests with: pytest -q tests/", "aria-label": "A note for the ghost" });
   const add = async () => {
@@ -1167,6 +1168,11 @@ async function loadMemory() {
     if (ok) { toast("Remembered for every future run."); loadMemory(); } else toast(data.error || "Couldn't save the note.", true);
   };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  const decide = async (note, decision) => {
+    const { ok, data } = await post("/api/memory", { note, decision });
+    if (!ok) toast(data.error || "Couldn't save that.", true);
+    loadMemory();
+  };
   const forget = async () => {
     if (!confirm("Forget everything the ghost has learned? GHOSTPATCH.md is kept.")) return;
     await post("/api/memory", { clear: true });
@@ -1183,6 +1189,13 @@ async function loadMemory() {
           mem.learned.length ? el("button", { class: "btn sm ghost danger", text: "Forget all", onclick: forget }) : null),
         mem.learned.length ? el("ul", { class: "notes" }, mem.learned.map((n) => el("li", { text: n })))
           : el("div", { class: "hint", style: "margin-top:6px", text: "Nothing yet. The ghost saves facts here as it works, like how the tests run." }),
+        mem.pending.length ? el("div", { style: "margin-top:12px" },
+          el("div", { class: "caps", text: `Waiting for your approval · ${mem.pending.length}` }),
+          el("div", { class: "hint", style: "margin:6px 0", text: "Saved while working on GitHub issues, which anyone can write. Not used until you approve them." }),
+          mem.pending.map((n) => el("div", { class: "row between", style: "margin-top:6px;flex-wrap:nowrap" }, el("span", { text: n }),
+            el("span", { class: "row", style: "flex-wrap:nowrap" },
+              el("button", { class: "btn sm", text: "Approve", onclick: () => decide(n, "approve") }),
+              el("button", { class: "btn sm ghost danger", text: "Reject", onclick: () => decide(n, "reject") }))))) : null,
         el("div", { class: "row", style: "margin-top:10px;flex-wrap:nowrap" }, input, el("button", { class: "btn sm", text: "Remember", onclick: add })))));
 }
 

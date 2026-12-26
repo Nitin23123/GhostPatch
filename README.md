@@ -379,6 +379,7 @@ provider's daily quota runs out.
 | `ghostpatch pr` | Open a pull request for the latest run (or any run) |
 | `ghostpatch history` / `undo` | List past runs / roll one back |
 | `ghostpatch graph impact NAME` | Ask the code graph what a change would affect (also `map`, `callers`, `tests`, …) |
+| `ghostpatch verify` | Check your branch independently, whoever wrote it, with no AI model: regressions, deleted or weakened tests, red-green proof, blast radius |
 | `ghostpatch review [PR]` | Blast-radius review of your changes or a pull request (`--post` comments on it) |
 | `ghostpatch trace crash.txt --fix` | Map a stack trace onto the code graph, then fix the crash |
 | `ghostpatch gaps` | Functions no test reaches (`--write-tests N` has the ghost cover them) |

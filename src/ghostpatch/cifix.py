@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ghostpatch.policy import command_env
+from ghostpatch.shell import run_shell
 
 MAX_OUTPUT_CHARS = 6000
 TEST_TIMEOUT_SECONDS = 900
@@ -226,9 +227,7 @@ def test_files_command(repo: Path, test_files: list[str]) -> list[str]:
 
 def run_tests(repo: Path, command: str, timeout: int = TEST_TIMEOUT_SECONDS, env: dict | None = None) -> TestRun:
     try:
-        proc = subprocess.run(command, shell=True, cwd=repo, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout,
-                              env={**command_env(), **(env or {})})  # tests the model wrote run here too
+        proc = run_shell(command, repo, timeout, {**command_env(), **(env or {})})  # tests the model wrote run here too
     except subprocess.TimeoutExpired:
         return TestRun(command, False, f"The tests did not finish within {timeout} seconds.")
     output = (proc.stdout + "\n" + proc.stderr).strip()

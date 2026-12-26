@@ -123,6 +123,18 @@ def is_test_command(command: str) -> bool:
     return _TEST_RUNNER_RE.match(command) is not None
 
 
+def reports_test_result(command: str) -> bool:
+    """Whether a test command's exit code is the tests' own.
+
+    `pytest | tail` and `pytest; echo done` exit with the last program's code, and `pytest || true`
+    hides a failure. `pytest && ...` and `pytest 2>&1` are fine: they only succeed if the tests did."""
+    if not is_test_command(command):
+        return False
+    bare = re.sub(r'"[^"]*"' if os.name == "nt" else r""""[^"]*"|'[^']*'""", "", command.strip())
+    bare = re.sub(r"\d?>&\d", "", bare).replace("&&", "")
+    return not re.search(r"[|;&\r\n]", bare)
+
+
 # ---------------------------------------------------------------- what the agent may touch
 
 PROTECTED_DIRS = {".git", ".hg", ".svn", ".ghostpatch"}

@@ -30,7 +30,7 @@ from ghostpatch.agent import RunResult
 from ghostpatch.confidence import assess
 from ghostpatch.parsers import is_test_path
 from ghostpatch.proof import Proof, _put, _read, _run_all, prove_fix
-from ghostpatch.regression import RegressionCheck, SuiteRun, compare, run_suite
+from ghostpatch.regression import RegressionCheck, SuiteRun, check_fix
 from ghostpatch.cifix import test_files_command
 from ghostpatch.tools import Workspace
 
@@ -76,7 +76,7 @@ class Candidate:
 
     @property
     def test_files(self) -> list[str]:
-        return sorted(p for p in self.files if is_test_path(p))
+        return sorted(p for p in self.files if is_test_path(p) and self.files[p] is not None)
 
     def as_dict(self, winner: int | None) -> dict[str, Any]:
         return {
@@ -124,7 +124,8 @@ def _disqualify(c: Candidate) -> str | None:
     if c.proof is not None and c.proof.status == "not_green":
         return "its own tests fail with its fix"
     if c.regression is not None and c.regression.status == "regressed":
-        return f"broke {len(c.regression.broken)} test(s) that passed before"
+        verb = "broke or removed" if c.regression.removed else "broke"
+        return f"{verb} {len(c.regression.broken)} test(s) that passed before"
     if c.confidence.get("tests_after_edit") == "failed":
         return "tests failed after its last edit"
     return None
@@ -213,7 +214,7 @@ def run_tournament(
                 c.proof = prove_fix(repo, ws.originals, ws.changed_files, approve=approve, ui=ui,
                                     extra_tests=proof_tests)
             if baseline is not None and c.fixed and not c.error and c.code_files:
-                c.regression = compare(baseline, run_suite(repo, baseline.command))
+                c.regression = check_fix(repo, baseline, ws.originals, ws.changed_files)
             c.confidence = assess(ws, c.proof, c.regression)
             c.changed_lines = _changed_lines(c)
         finally:

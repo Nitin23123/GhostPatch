@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from ghostpatch import github, history
 from ghostpatch.gitutil import git, is_git_repo
+from ghostpatch.policy import redact
 from ghostpatch.proof import _put
 
 DEFAULT_LABEL = "ghostpatch"
@@ -72,6 +73,9 @@ class NightReport:
         out = [f"# 🌙 Night shift report: {self.repo}", f"{self.started} → {self.finished}", "",
                f"**✅ {len(prs)} ready for review · ⚠ {len(needs)} need you · 🐛 {len(found)} found by haunting**"]
 
+        if self.stopped:
+            out += ["", f"**Stopped early:** {self.stopped}"]
+
         def line(i: Item) -> str:
             ref = f"#{i.number} " if i.number else ""
             return f"- {ref}{i.title}"
@@ -80,7 +84,7 @@ class NightReport:
             out += ["", "## Ready for review"]
             for i in prs:
                 extras = [f"confidence {i.confidence}" if i.confidence is not None else "",
-                          "🔴→🟢 proven" if i.proof == "proven" else "", "draft: not proven" if i.draft else ""]
+                          "🔴→🟢 proven" if i.proof == "proven" else "", ("draft" if i.proof == "proven" else "draft: not proven") if i.draft else ""]
                 out.append(f"{line(i)} → [pull request]({i.pr_url})" + "".join(f" · {e}" for e in extras if e))
         if needs:
             out += ["", "## Needs you"] + [f"{line(i)}: {i.reason}" + (f" (run {i.run_id})" if i.run_id else "")
@@ -154,21 +158,34 @@ def run_nightshift(
             report.stopped = outcome.error or "the model provider's quota ran out"
         return outcome
 
-    for issue in queue:
+    def fix_issues() -> None:
+        for issue in queue:
+            _fix_one(issue)
+
+    def _fix_one(issue: dict) -> None:
         item = Item("issue", issue["title"], "needs_you", number=issue["number"], url=issue.get("url"))
         report.items.append(item)
         if report.stopped:
             item.status, item.reason = "not_attempted", f"stopped: {report.stopped}"
-            continue
+            return
         say(f"🌙 Issue #{issue['number']}: {issue['title']}")
-        gh_issue = github.fetch_issue(owner, name, issue["number"])
+        try:
+            gh_issue = github.fetch_issue(owner, name, issue["number"])
+        except (github.GitHubError, ValueError, KeyError) as e:  # one unreadable issue doesn't end the night
+            item.status, item.reason = "not_attempted", f"couldn't read it from GitHub: {_first_line(e)}"
+            say(f"🌙 Skipping #{issue['number']}: {item.reason}")
+            return
+        item.reason = "the night shift stopped while working on it"  # replaced once there is a result
         outcome = fix(gh_issue.as_prompt(), issue_ref=gh_issue.as_record())
         _deliver(repo, base, outcome, item, draft)
         if comment and item.status == "needs_you":
-            github.comment_on_issue(slug, issue["number"], f"👻 GhostPatch tried this during its night shift but "
-                                    f"couldn't verify a fix: {item.reason}")
+            try:
+                github.comment_on_issue(slug, issue["number"], f"👻 GhostPatch tried this during its night shift but "
+                                        f"couldn't verify a fix: {item.reason}")
+            except github.GitHubError as e:
+                say(f"🌙 Couldn't comment on #{issue['number']}: {_first_line(e)}")
 
-    if haunt_targets and not report.stopped:
+    def haunt_code() -> None:
         from ghostpatch.haunt import haunt
         from ghostpatch.session import describe_model_error
 
@@ -197,9 +214,27 @@ def run_nightshift(
         if found.run_id:
             history.update_run(repo, found.run_id, undone=True)  # its tests were shipped or removed above
 
-    report.finished = time.strftime("%Y-%m-%d %H:%M")
-    _save(repo, report)
+    try:
+        fix_issues()
+        if haunt_targets and not report.stopped:
+            haunt_code()
+    except KeyboardInterrupt:
+        report.stopped = "stopped by user"
+        raise
+    except Exception as e:  # unattended: whatever went wrong belongs in the report, not only in a log
+        report.stopped = f"unexpected error: {type(e).__name__}: {_first_line(e)}"
+        say(f"🌙 {report.stopped}")
+    finally:
+        listed = {i.number for i in report.items}
+        report.items += [Item("issue", i["title"], "not_attempted", number=i["number"], url=i.get("url"),
+                              reason=f"stopped: {report.stopped}") for i in queue if i["number"] not in listed]
+        report.finished = time.strftime("%Y-%m-%d %H:%M")
+        _save(repo, report)
     return report
+
+
+def _first_line(error: Exception) -> str:
+    return redact(next(iter(str(error).strip().splitlines()), "") or type(error).__name__)
 
 
 def _deliver(repo: Path, base: str, outcome: Any, item: Item, draft: bool,
@@ -214,10 +249,11 @@ def _deliver(repo: Path, base: str, outcome: Any, item: Item, draft: bool,
         try:
             if extra_files:
                 history.adopt_files(repo, outcome.run_id, extra_files)
-            item.draft = draft or proof != "proven"
+            rewritten = outcome.regression is not None and outcome.regression.rewritten
+            item.draft = draft or proof != "proven" or bool(rewritten)
             item.pr_url = github.open_pull_request(repo, history.load_run(repo, outcome.run_id), draft=item.draft)
             history.update_run(repo, outcome.run_id, pr_url=item.pr_url)
-            item.status = "pr"
+            item.status, item.reason = "pr", ""
         except (github.GitHubError, history.UndoError, RuntimeError) as e:
             item.reason = f"the fix looked good, but the pull request failed: {str(e).splitlines()[0]}"
         finally:

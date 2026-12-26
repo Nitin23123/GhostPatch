@@ -18,7 +18,9 @@ from typing import Callable, Iterator
 
 from ghostpatch.graph import IGNORED_DIRS, CodeGraph, _is_link
 from ghostpatch.parsers import TEST_KINDS, is_test_path, language_of, syntax_error
-from ghostpatch.policy import command_env, is_test_command, protected_path
+from ghostpatch.gitutil import ignored_files
+from ghostpatch.policy import command_env, is_test_command, protected_path, reports_test_result
+from ghostpatch.shell import run_shell
 
 MAX_OUTPUT_CHARS = 12_000
 MAX_FILE_BYTES = 1_000_000
@@ -78,6 +80,9 @@ class Workspace:
         # Optional: returns a reason to refuse writing a file (the poltergeist may only touch tests).
         # Called as guard(path, content before, content after); returns why the write is refused, or None.
         self.write_guard: Callable[[str, str | None, str], str | None] | None = None
+        self._texts: dict[str, tuple[int, int, str | None]] = {}  # path -> (mtime, size, text), see _snapshot
+        # Working on a GitHub issue, which anyone can write: notes wait for the user's approval.
+        self.notes_need_approval = False
         self._clock = 0
         self.last_edit_at = 0
         self.last_test_run: tuple[int, bool] | None = None  # (clock, passed)
@@ -305,24 +310,131 @@ class Workspace:
         timeout = max(1, min(timeout, MAX_COMMAND_SECONDS))
         if not self.approve_command(command):
             return "The user declined to run this command. Try a different approach or explain what you need."
+        before, memory = self._snapshot(), self._memory_files()
+        note = ""
         try:
-            proc = subprocess.run(
-                command, shell=True, cwd=self.root, capture_output=True,
-                text=True, encoding="utf-8", errors="replace", timeout=timeout, env=command_env(),
-            )
+            proc = run_shell(command, self.root, timeout, command_env())
+            output = truncate(
+                f"exit code: {proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}")
+            if reports_test_result(command):
+                self._clock += 1
+                self.last_test_run = (self._clock, proc.returncode == 0)
+            elif is_test_command(command):
+                note = ("\n\nNote: this exit code may not be the tests' own, so the run doesn't count as "
+                        "verification. Run the test command by itself, without pipes or `;`.")
         except subprocess.TimeoutExpired:
-            return f"Command timed out after {timeout} seconds."
-        if is_test_command(command):
+            output = f"Command timed out after {timeout} seconds."
+        finally:  # also after Ctrl+C, so undo covers whatever the command did
+            changes = self._track_changes(before, only_code=reports_test_result(command)) + self._keep_memory(memory)
+        return output + note + changes
+
+    def _memory_files(self) -> dict[Path, str | None]:
+        from ghostpatch.memory import LEARNED_FILE, PENDING_FILE
+
+        files = (self.root / LEARNED_FILE, self.root / PENDING_FILE)
+        return {f: self._read(f) if f.is_file() else None for f in files} if self.notes_need_approval else {}
+
+    def _keep_memory(self, before: dict[Path, str | None]) -> str:
+        """Put the memory back if a command wrote to it, which would get around the approval."""
+        changed = [f for f, text in before.items() if (self._read(f) if f.is_file() else None) != text]
+        for file in changed:
+            text = before[file]
+            if text is None:
+                file.unlink(missing_ok=True)
+            else:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with open(file, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+        return "\n\nError: commands may not change GhostPatch's memory; that was undone. Use `remember`." if changed else ""
+
+    def _snapshot(self) -> dict[str, str | None]:
+        """The text of every file, to see what a command changes. None: there, but binary or too large.
+
+        Only files whose time or size changed since the last snapshot are read again."""
+        texts: dict[str, tuple[int, int, str | None]] = {}
+        for file in self.iter_files(self.root):
+            rel = self.rel(file)
+            try:
+                stat = file.stat()
+                known = self._texts.get(rel)
+                if known is not None and known[:2] == (stat.st_mtime_ns, stat.st_size):
+                    texts[rel] = known
+                    continue
+                text = None
+                if stat.st_size <= MAX_FILE_BYTES:
+                    data = file.read_bytes()
+                    try:
+                        text = None if b"\0" in data else data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        pass
+                texts[rel] = (stat.st_mtime_ns, stat.st_size, text)
+            except OSError:
+                continue
+        self._texts = texts
+        return {rel: text for rel, (_, _, text) in texts.items()}
+
+    def _track_changes(self, before: dict[str, str | None], only_code: bool) -> str:
+        """Record what a command changed like any other edit, so undo, diffs, pull requests and the
+        tournament see it, and put back what the write guard doesn't allow. Returns a note for the model.
+
+        Files git ignores don't count, nor (`only_code`) the reports and caches a test run leaves."""
+        after = self._snapshot()
+        changed = [rel for rel in sorted(before.keys() | after.keys()) if before.get(rel) != after.get(rel)
+                   and not (rel in before and before[rel] is None)  # no text to restore it from
+                   and not (rel not in before and after[rel] is None)  # a new binary file
+                   and not (only_code and language_of(rel) is None)]
+        ignored = ignored_files(self.root, changed)
+        tracked, refused = [], []
+        for rel in changed:
+            if rel in ignored:
+                continue
+            old, file = before.get(rel), self.root / rel
+            new = self._read(file) if file.is_file() else None
+            refusal = self.write_guard(rel, old, new or "") if self.write_guard is not None else None
+            if refusal:
+                from ghostpatch.proof import _put
+
+                _put(self.root, {rel: old})
+                refused.append(f"{rel}: {refusal}")
+                continue
+            self.originals.setdefault(rel, old)
+            if new == self.originals[rel]:  # back to how it was, or a temporary file that is gone again
+                self.changed_files.discard(rel)
+                del self.originals[rel]
+            else:
+                self.changed_files.add(rel)
+                tracked.append(rel)
             self._clock += 1
-            self.last_test_run = (self._clock, proc.returncode == 0)
-        return truncate(
-            f"exit code: {proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
-        )
+            self.last_edit_at = self._clock
+            if new is not None:
+                self._note_edited_symbols(rel, old or "", new)
+        note = f"\n\nFiles this command changed: {', '.join(tracked[:20])}" if tracked else ""
+        if len(tracked) > 20:
+            note += f" and {len(tracked) - 20} more"
+        if refused:
+            note += "\n\nError: these changes were not allowed and have been undone:\n" + "\n".join(refused[:10])
+        return note
+
+    def _note_edited_symbols(self, rel: str, old: str, new: str) -> None:
+        """Which functions a command's change touched, for the blast radius and the confidence score."""
+        if self.graph is None or language_of(rel) is None or is_test_path(rel):
+            return
+        self.graph.refresh()
+        matcher = difflib.SequenceMatcher(None, old.splitlines(), new.splitlines())
+        for tag, _, _, start, end in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            for line in range(start + 1, max(end, start + 1) + 1):
+                symbol = self.graph.symbol_at(rel, line)
+                if symbol is not None and self.graph.kind_at(rel, line) not in TEST_KINDS:
+                    self.edited_symbols[symbol[1]] = symbol[0]
 
     def remember(self, note: str) -> str:
-        from ghostpatch.memory import remember
+        from ghostpatch.memory import remember, suggest
 
         try:
+            if self.notes_need_approval:
+                return f"Saved for the user to approve: {suggest(self.root, note)}"
             stored = remember(self.root, note)
         except ValueError as e:
             raise ToolError(str(e)) from e

@@ -222,6 +222,13 @@ def test_feature_endpoints(running_server, repo: Path):
 
     assert post(url + "/api/memory", {"note": "Tests use plain asserts."}, headers)[0] == 200
     assert json.loads(get(url + "/api/memory")[1])["learned"] == ["Tests use plain asserts."]
+    from ghostpatch import memory
+
+    memory.suggest(repo, "From an issue.")
+    assert json.loads(get(url + "/api/memory")[1])["pending"] == ["From an issue."]
+    decision = {"note": "From an issue.", "decision": "approve"}
+    assert post(url + "/api/memory", decision, headers)[0] == 200 and post(url + "/api/memory", decision, headers)[0] == 404
+    assert "From an issue." in json.loads(get(url + "/api/memory")[1])["learned"]
 
     status, body = post(url + "/api/trace", {"text": 'Traceback (most recent call last):\n  File "app.py", line 5, in total\n'
                                                      'ZeroDivisionError: boom\n'}, headers)

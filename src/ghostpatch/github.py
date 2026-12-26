@@ -180,7 +180,9 @@ def pr_body(run: dict) -> str:
     elif proof.get("summary"):
         parts += ["## Proof", proof["summary"]]
     regression = run.get("regression") or {}
-    if regression.get("status") == "clean":
+    if regression.get("status") == "clean" and regression.get("rewritten"):
+        parts += ["## ⚠ Existing tests were edited", regression.get("summary", "")]
+    elif regression.get("status") == "clean":
         parts += ["## 🛡 No regressions",
                   "The whole test suite ran before and after the fix, and no test that passed before fails now.\n\n"
                   f"- before: `{regression.get('before') or '?'}`\n- after: `{regression.get('after') or '?'}`"]

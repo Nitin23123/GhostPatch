@@ -102,7 +102,7 @@ def changed_code(repo: Path, originals: dict[str, str | None], changed_files: se
 
 def changed_tests(repo: Path, originals: dict[str, str | None], changed_files: set[str]) -> list[str]:
     """The changed files that carry tests: test files, and Rust files whose test modules changed."""
-    return sorted(p for p in changed_files if is_test_path(p)
+    return sorted(p for p in changed_files if (is_test_path(p) and (repo / p).is_file())
                   or rust_tests_changed(p, originals.get(p), _read(repo / p)))
 
 
@@ -180,7 +180,7 @@ def prove_fix(
     extra = {p for p in (extra_tests or []) if is_test_path(p) and (repo / p).is_file()}
     current = {rel: _read(repo / rel) for rel in changed_files}
     mixed = {p for p in changed_files if rust_tests_changed(p, originals.get(p), current[p])}  # Rust: tests in the file
-    tests = sorted({p for p in changed_files if is_test_path(p)} | mixed | extra)
+    tests = sorted({p for p in changed_files if is_test_path(p) and current[p] is not None} | mixed | extra)
     code = sorted(p for p in changed_files if not is_test_path(p)
                   and (p not in mixed or rust_code_changed(originals.get(p), current[p])))
     if not tests:

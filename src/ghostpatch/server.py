@@ -419,7 +419,8 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
 
                 team = dashboard.repo / memory.TEAM_FILE
                 return self._json(200, {"team": team.read_text(encoding="utf-8") if team.is_file() else "",
-                                        "learned": memory.learned_notes(dashboard.repo)})
+                                        "learned": memory.learned_notes(dashboard.repo),
+                                        "pending": memory.pending_notes(dashboard.repo)})
             if path == "/api/timelapse":
                 from ghostpatch.timelapse import TimelapseError, timelapse
 
@@ -465,6 +466,10 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 note = body.get("note")
                 if not isinstance(note, str) or not note.strip():
                     return self._json(400, {"error": "Write a note first."})
+                if body.get("decision") in ("approve", "reject"):
+                    if not memory.decide(dashboard.repo, body["decision"] == "approve", note):
+                        return self._json(404, {"error": "That note is no longer waiting."})
+                    return self._json(200, {"ok": True, "note": note})
                 return self._json(200, {"ok": True, "note": memory.remember(dashboard.repo, note)})
             if self.path == "/api/workflows":
                 from ghostpatch import workflows
