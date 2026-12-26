@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import platform
 import time
 from dataclasses import dataclass
@@ -10,8 +11,9 @@ from typing import Any, Protocol
 
 import openai
 
+from ghostpatch.fallback import MAX_WAIT_SECONDS, is_exhausted
 from ghostpatch.memory import prompt_section
-from ghostpatch.providers import is_out_of_quota
+from ghostpatch.providers import retry_after
 from ghostpatch.tools import GRAPH_TOOLS, TOOL_SCHEMAS, Workspace
 
 RATE_LIMIT_RETRIES = 4
@@ -146,7 +148,7 @@ class Agent:
                 # Some models write the finish arguments as plain text instead of calling the tool.
                 finish_args = _parse_finish(message.content)
                 if finish_args is not None:
-                    result.fixed = bool(finish_args.get("fixed", False))
+                    result.fixed = _is_true(finish_args.get("fixed"))
                     result.summary = str(finish_args.get("summary", ""))
                     return result
                 text_replies += 1
@@ -168,7 +170,7 @@ class Agent:
                 else:
                     if name == "finish":
                         done = True
-                        result.fixed = bool(args.get("fixed", False))
+                        result.fixed = _is_true(args.get("fixed"))
                         result.summary = str(args.get("summary", ""))
                         output = "Finished."
                     else:
@@ -197,9 +199,10 @@ class Agent:
                 self.ui.thought("_The model produced a malformed tool call. Retrying…_")
             except (openai.RateLimitError, openai.InternalServerError) as e:
                 # Waiting a few seconds won't help when credits or the daily quota are used up.
-                if is_out_of_quota(str(e)) or attempt == RATE_LIMIT_RETRIES:
+                if is_exhausted(e) or attempt == RATE_LIMIT_RETRIES:
                     raise
-                wait = 10 * (attempt + 1)
+                asked = retry_after(e)  # the provider's own time, plus a second so we aren't just too early
+                wait = 10 * (attempt + 1) if asked is None else math.ceil(min(asked, MAX_WAIT_SECONDS)) + 1
                 reason = "Rate limited" if isinstance(e, openai.RateLimitError) else "The provider is busy"
                 self.ui.thought(f"_{reason}. Waiting {wait}s and retrying…_")
                 time.sleep(wait)
@@ -231,6 +234,13 @@ def compact(messages: list[dict]) -> int:
         messages[i] = {**messages[i], "content": short}
         saved += len(content) - len(short)
     return saved
+
+
+def _is_true(value: Any) -> bool:
+    """Small models often send booleans as text, and bool("false") is True. Anything unclear is not a yes."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return value is True or value == 1
 
 
 def _parse_finish(content: str | None) -> dict | None:

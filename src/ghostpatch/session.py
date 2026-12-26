@@ -23,7 +23,7 @@ from ghostpatch.confidence import assess
 from ghostpatch.fallback import FallbackClient, is_exhausted
 from ghostpatch.poltergeist import Round, attack_fix, fix_with_poltergeist
 from ghostpatch.proof import PROVER_PROMPT, Proof, changed_code, changed_tests, prove_fix, prover_brief, tests_only
-from ghostpatch.regression import (WHOLE_SUITE, RegressionCheck, SuiteRun, compare, refix_brief, run_suite,
+from ghostpatch.regression import (WHOLE_SUITE, RegressionCheck, SuiteRun, check_fix, refix_brief, run_suite,
                                   suite_command)
 from ghostpatch.replay import RecordingUI
 from ghostpatch.tools import Workspace
@@ -99,7 +99,9 @@ def run_session(
     approve = approve_command or ui.approve_command
 
     def new_workspace() -> Workspace:
-        return Workspace(repo, approve_command=approve, graph=graph)
+        ws = Workspace(repo, approve_command=approve, graph=graph)
+        ws.notes_need_approval = issue_ref is not None  # anyone can write a GitHub issue
+        return ws
 
     workspace = new_workspace()
     recorder = RecordingUI(ui)
@@ -169,7 +171,7 @@ def run_session(
         # 🛡 The regression guard: what the fix broke goes back to the ghost.
         if baseline is not None and code_changed and (check is None or refixed):
             for attempt in range(REGRESSION_RETRIES + 1):
-                check = compare(baseline, run_suite(repo, baseline.command))
+                check = check_fix(repo, baseline, workspace.originals, workspace.changed_files)
                 if check.status == "clean" or attempt == REGRESSION_RETRIES:
                     break
                 recorder.thought(f"_🛡 {check.summary} Handing them back to the ghost…_")

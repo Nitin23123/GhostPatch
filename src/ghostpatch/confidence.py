@@ -58,6 +58,9 @@ def assess(workspace: Any, proof: Any = None, regression: Any = None) -> dict[st
         score = min(100, score + PROOF_POINTS)
     elif tests != "failed" and status == "not_red":
         score = max(0, score - PROOF_POINTS)
+    rewritten = getattr(regression, "rewritten", None) or []
+    if rewritten:
+        score = min(score, HIGH - 1)  # the tests were changed to pass: a person should look
     level = "high" if score >= HIGH else "medium" if score >= MEDIUM else "low"
 
     parts = {
@@ -75,6 +78,8 @@ def assess(workspace: Any, proof: Any = None, regression: Any = None) -> dict[st
         parts += "; the new tests pass even without the fix"
     if regressed:
         parts += f"; 🛡 the fix broke {len(regression.broken)} test(s) that passed before"
+    elif rewritten:
+        parts += f"; 🛡 {len(rewritten)} existing test(s) were edited and their original versions fail with the fix"
     elif regression is not None:
         parts += "; 🛡 the whole suite ran before and after: nothing broke"
     return {

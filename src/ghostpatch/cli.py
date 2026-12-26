@@ -4,6 +4,7 @@
     ghostpatch doctor     check the setup
     ghostpatch fix        fix a bug from the terminal
     ghostpatch serve      open the live dashboard
+    ghostpatch verify     check a change independently, whoever wrote it (no AI model)
     ghostpatch graph      ask the code graph a question
     ghostpatch history    list past runs
     ghostpatch undo       roll back a run
@@ -125,6 +126,16 @@ def build_parser() -> argparse.ArgumentParser:
     ci.add_argument("--mode", choices=["report", "push", "pr"], default="report",
                     help="What to do with a verified fix: report only, push a commit, or open a pull request.")
 
+    verify = sub.add_parser("verify", help="Check your branch independently, whoever wrote it. Needs no AI model.")
+    verify.add_argument("--base", default=None, metavar="BRANCH",
+                        help="Compare with where this branch left BRANCH (default: the main branch).")
+    verify.add_argument("--test-command", default=None, help="How to run the tests (default: detected).")
+    verify.add_argument("--strict", action="store_true", help="Also exit with 1 when a person should look.")
+    verify.add_argument("--json", action="store_true", help="Print the result as JSON.")
+    verify.add_argument("--restore", action="store_true",
+                        help="Get your changes back after a verify that was killed halfway.")
+    add_repo(verify)
+
     review = sub.add_parser("review", help="Blast-radius review of your changes or of a GitHub pull request.")
     review.add_argument("pr", nargs="?", help="Pull request number or link (default: your uncommitted changes).")
     review.add_argument("--post", action="store_true", help="Post the review as a comment on the pull request.")
@@ -183,6 +194,11 @@ def build_parser() -> argparse.ArgumentParser:
     mem = sub.add_parser("memory", help="Show or edit what GhostPatch remembers about this project.")
     mem.add_argument("--add", default=None, metavar="NOTE", help="Add a note.")
     mem.add_argument("--clear", action="store_true", help="Forget everything GhostPatch learned (keeps GHOSTPATCH.md).")
+    decide = mem.add_mutually_exclusive_group()
+    decide.add_argument("--approve", nargs="?", type=int, const=0, default=None, metavar="N",
+                        help="Accept pending note N, or all of them. Notes from GitHub issues wait for this.")
+    decide.add_argument("--reject", nargs="?", type=int, const=0, default=None, metavar="N",
+                        help="Drop pending note N, or all of them.")
     add_repo(mem)
 
     lapse = sub.add_parser("timelapse", help="The code graph at each of the last N commits.")
@@ -198,8 +214,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")  # emoji-safe output on Windows terminals
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")  # emoji-safe output on Windows terminals
     args = build_parser().parse_args(argv)
 
     if args.command == "init":
@@ -217,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = {
         "doctor": run_doctor, "fix": run_fix, "serve": run_serve,
         "graph": run_graph, "history": run_history, "undo": run_undo, "pr": run_pr, "bench": run_bench,
-        "ci-fix": run_ci_fix, "review": run_review, "trace": run_trace, "gaps": run_gaps,
+        "ci-fix": run_ci_fix, "review": run_review, "verify": run_verify, "trace": run_trace, "gaps": run_gaps,
         "share": run_share, "memory": run_memory, "timelapse": run_timelapse, "haunt": run_haunt,
         "nightshift": run_nightshift_command, "ask": run_ask, "workflow": run_workflow,
     }
@@ -428,7 +445,7 @@ def run_fix(args: argparse.Namespace, repo: Path) -> int:
     if outcome.regression is not None:
         check = outcome.regression
         detail = f"  [dim](before: {check.before} · after: {check.after})[/]" if check.before or check.after else ""
-        color = "green" if check.status == "clean" else "red"
+        color = "red" if check.status != "clean" else "yellow" if check.rewritten else "green"
         console.print(f"[{color}]🛡 {check.summary}[/]{detail}", highlight=False)
     conf = outcome.confidence
     if conf.get("summary") and conf.get("level") != "none":
@@ -712,6 +729,37 @@ def run_ci_fix(args: argparse.Namespace, repo: Path) -> int:
             return 1
     cifix.step_summary(summary)
     return 0
+
+
+def run_verify(args: argparse.Namespace, repo: Path) -> int:
+    """Exit codes: 0 fine, 1 problems found, 2 couldn't verify."""
+    import json as jsonlib
+
+    from rich.console import Console
+    from rich.markdown import Markdown
+
+    from ghostpatch import cifix, verify
+
+    progress = Console(stderr=True)  # keeps --json output clean
+    try:
+        if args.restore:
+            files = verify.restore(repo)
+            print(f"Restored {len(files)} file(s)" + (": " + ", ".join(files) if files else "; nothing was missing."))
+            return 0
+        progress.print("[dim]Testing in this folder: please don't edit files until it's done.[/]")
+        report = verify.verify(repo, args.base, args.test_command, say=lambda text: progress.print(f"[dim]{text}[/]"))
+    except (verify.VerifyError, RuntimeError, OSError) as e:
+        progress.print(str(e), style="red", markup=False)
+        return 2
+    except KeyboardInterrupt:
+        progress.print("Stopped. Your files are back as they were.")
+        return 130
+    cifix.step_summary(report.markdown())
+    if args.json:
+        print(jsonlib.dumps(report.as_dict(), indent=1))
+    else:
+        Console().print(Markdown(report.markdown()))
+    return 1 if args.strict and report.verdict == "review" else report.exit_code
 
 
 def run_review(args: argparse.Namespace, repo: Path) -> int:
@@ -1066,6 +1114,20 @@ def run_memory(args: argparse.Namespace, repo: Path) -> int:
     if args.add:
         print(f"Remembered: {memory.remember(repo, args.add)}")
         return 0
+    pending = memory.pending_notes(repo)
+    choice = args.approve if args.approve is not None else args.reject
+    if choice is not None:
+        if not 0 <= choice <= len(pending):
+            print(f"There is no pending note {choice} ({len(pending)} waiting).")
+            return 2
+        done = memory.decide(repo, args.approve is not None, pending[choice - 1] if choice else None)
+        print("\n".join(f"{'Approved' if args.approve is not None else 'Rejected'}: {n}" for n in done)
+              or "No notes are waiting.")
+        return 0
+    if pending:
+        print("Waiting for your approval (from GitHub issues, not used yet):")
+        print("\n".join(f"  {i}. {n}" for i, n in enumerate(pending, 1)))
+        print("Accept with `ghostpatch memory --approve [N]`, drop with `--reject [N]`.\n")
     text = memory.prompt_section(repo)
     print(text or f"Nothing yet. Add team conventions to {memory.TEAM_FILE}, or let the ghost learn as it works.")
     return 0

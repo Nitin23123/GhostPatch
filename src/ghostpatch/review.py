@@ -120,20 +120,20 @@ def to_markdown(report: dict[str, Any], title: str) -> str:
     return "\n".join(lines)
 
 
-def review_working_tree(repo: Path) -> dict[str, Any]:
+def review_working_tree(repo: Path, base: str = "HEAD") -> dict[str, Any]:
     if not is_git_repo(repo):
         raise ReviewError("Reviewing local changes needs a git repository.")
     root = Path(git(repo, "rev-parse", "--show-toplevel"))
     prefix = repo.resolve().relative_to(root.resolve()).as_posix()
     prefix = "" if prefix == "." else prefix
-    diff = git(root, "diff", "HEAD", "--", prefix or ".")
+    diff = git(root, "diff", base, "--", prefix or ".")
     untracked = git(root, "ls-files", "--others", "--exclude-standard", "--", prefix or ".").splitlines()
     for path in untracked:  # new files count as fully changed
         text = (root / path).read_text(encoding="utf-8", errors="replace")
         count = max(1, len(text.splitlines()))
         diff += f"\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n" + "".join(f"+{l}\n" for l in text.splitlines())
     report = analyse(repo, diff, prefix)
-    report["markdown"] = to_markdown(report, "uncommitted changes")
+    report["markdown"] = to_markdown(report, "uncommitted changes" if base == "HEAD" else f"changes since {base[:7]}")
     return report
 
 
